@@ -1,0 +1,242 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+
+// enums
+
+enum Role {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum TaskStatus {
+  BACKLOG
+  TO_DO
+  IN_PROGRESS
+  IN_REVIEW
+  PENDING_APPROVAL
+  DONE
+  CANCELLED
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+}
+
+
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique         
+  logoUrl   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members OrganizationMember[] 
+  projects Project[]
+  invites Invite[]
+
+  @@index([slug])                      
+}
+
+model User{
+  id String @id @default(uuid())
+  name String
+  email String @unique
+  avatarUrl String?
+  passwordHash String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships OrganizationMember[]
+  createdTasks Task[] @relation("TaskCreator")
+  assignedTasks TaskAssignee[]
+  comments Comment[]
+  invitesSent Invite[]
+
+  @@index([email]) //fast lookup for login
+}
+
+// table join: org <-> user
+model OrganizationMember{
+  id String @id @default(uuid())
+  role Role @default(MEMBER)
+  joinedAt DateTime @default(now())
+
+  // relations
+  userId String
+  orgId String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, orgId]) // one membership between user and org
+  @@index([orgId]) //get all members of an org fast
+  @@index([userId]) //get all orgs a user belongs to
+
+}
+
+model Project{
+  id             String @id @default(uuid())
+  name           String
+  description    String?
+  color          String   @default("#6366f1")
+  isArchived     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  orgId String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  labels Label[]
+  tasks Task[]
+
+  @@index([orgId])            // get all projects for an org
+  @@index([orgId, isArchived]) // filter active/archived projects
+
+}
+
+
+model Label {
+  id        String @id @default(uuid())
+  name      String
+  color     String
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  tasks TaskLabel[]
+
+  @@unique([projectId, name])   // no duplicate label names per project
+}
+
+
+model Task {
+  id          String       @id @default(uuid())
+  title       String
+  description String?
+  status      TaskStatus   @default(BACKLOG)
+  priority    TaskPriority @default(MEDIUM)
+  position    Float        @default(0)   // for drag-and-drop ordering (use floats to avoid re-indexing)
+  dueDate     DateTime?
+  completedAt DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  projectId   String
+  creatorId   String
+
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  creator     User           @relation("TaskCreator", fields: [creatorId], references: [id])
+
+  assignees TaskAssignee[]
+  taskLabels TaskLabel[]
+  comments Comment[]
+  attachments Attachment[]
+
+  // Composite indexes for common query patterns
+  @@index([projectId, status])         // kanban board: tasks by project + status
+  @@index([projectId, priority])       // filter by priority
+  @@index([projectId, dueDate])        // upcoming deadlines
+  @@index([creatorId])                 // tasks created by user
+  @@index([updatedAt])                 // recently updated (activity feed)
+}
+
+model TaskAssignee {
+  taskId     String
+  userId     String
+  assignedAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, userId])               // composite PK
+  @@index([userId])                    // "my tasks" query
+}
+
+
+model TaskLabel {
+  taskId  String
+  labelId String
+
+  task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  label Label @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, labelId])
+}
+
+
+model Comment {
+  id        String   @id @default(cuid())
+  body      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  taskId    String
+  authorId  String
+
+  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id])
+
+  @@index([taskId])                    // get all comments for a task
+  @@index([taskId, createdAt])         // paginated comment feed
+}
+
+model Attachment {
+  id         String   @id @default(cuid())
+  filename   String
+  url        String                   // S3 / Cloudflare R2 URL
+  mimeType   String
+  sizeBytes  Int
+  uploadedAt DateTime @default(now())
+
+  taskId     String
+  task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+}
+
+model Invite {
+  id             String       @id @default(cuid())
+  email          String
+  role           Role         @default(MEMBER)
+  token          String       @unique    // secure random token sent via email
+  status         InviteStatus @default(PENDING)
+  expiresAt      DateTime                // always expire invites
+  createdAt      DateTime     @default(now())
+
+  orgId String
+  invitedById    String
+
+  organization   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  invitedBy      User         @relation(fields: [invitedById], references: [id])
+
+  @@index([token])             // invite acceptance lookup
+  @@index([orgId, status])    // pending invites per org
+  @@unique([orgId, email])    // can't invite same email twice
+
+}
+
